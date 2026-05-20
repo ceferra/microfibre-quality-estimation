@@ -1,0 +1,29 @@
+# Large binary caches
+*.pkl
+*.pth
+*.zip
+
+# Logs
+*.log
+
+# Intermediate/scratch figure versions
+risk_coverage_curve.png
+risk_coverage_v2.png
+risk_coverage_v3.png
+risk_coverage_v4.png
+risk_coverage_v5.png
+risk_coverage_v6.png
+risk_coverage_v7.png
+risk_coverage_v7b.png
+
+# Done flags
+*_DONE
+FIVEFOLD_DONE
+FI_DONE
+IMPROVED_DONE
+
+# TF events
+events.out.tfevents.*
+
+# Checkpoint pointers
+last_checkpoint
