@@ -155,26 +155,3 @@ datasets  # HuggingFace
 
 The models were trained on a GPU cluster using Detectron2 with a ResNet-50-FPN backbone pretrained on COCO.
 
----
-
-## Citation
-
-If you use this work, please cite:
-
-```bibtex
-@inproceedings{palomino2026microfibre,
-  title     = {Estimating Microfibre Segmentation Quality Without Ground Truth:
-               A Meta-Feature Approach with Test-Time Augmentation Consistency},
-  author    = {Palomino-Medina, Cesar},
-  booktitle = {Workshop on Uncertainty and Robustness in Machine Learning (STAI),
-               ECML PKDD 2026},
-  year      = {2026},
-  publisher = {Springer LNCS}
-}
-```
-
----
-
-## Technical report
-
-A full technical report (12 sections, including ablations, calibration analysis, and per-fold breakdowns) is available at [`microfibre_iou_metalearning_detectron2_v2_report.pdf`](microfibre_iou_metalearning_detectron2_v2_report.pdf).
