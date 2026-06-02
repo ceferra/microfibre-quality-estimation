@@ -60,9 +60,20 @@ def plot_dataset(ax, ious, tta, conf, rf_pred, label, baseline_color='grey'):
     coverages = np.linspace(0.05, 1.0, 50)
     mu = ious.mean()
 
-    # random baseline (just flat line, no shading)
-    ax.axhline(mu, color=baseline_color, linewidth=1.2,
-               linestyle='--', label='Random (all images)')
+    # random baseline with shaded band (5th-95th pct over 500 shuffles)
+    n = len(ious)
+    n_shuffles = 500
+    rng = np.random.default_rng(42)
+    random_curves = np.array([
+        [ious[rng.permutation(n)[:max(1, int(np.ceil(c * n)))]].mean()
+         for c in coverages]
+        for _ in range(n_shuffles)
+    ])
+    p5  = np.percentile(random_curves, 5,  axis=0)
+    p95 = np.percentile(random_curves, 95, axis=0)
+    ax.fill_between(coverages * 100, p5, p95,
+                    color=baseline_color, alpha=0.2, label='Random (5th–95th pct)')
+    ax.axhline(mu, color=baseline_color, linewidth=1.2, linestyle='--')
 
     ax.plot(coverages * 100,
             risk_coverage_curve(ious, conf, coverages),

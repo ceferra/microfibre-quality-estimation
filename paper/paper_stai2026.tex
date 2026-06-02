@@ -720,29 +720,22 @@ parallelise across augmented views in batch inference settings.
 
 \subsection{Selective Prediction (Risk--Coverage Analysis)}
 
-A practical use case for quality estimation is \emph{selective
-prediction}: the system accepts a prediction when the confidence signal
-is above a threshold and abstains otherwise, routing low-confidence
-images to human review.
-To evaluate this, we construct \textbf{risk--coverage curves}
-\cite{geifman2017}: images are sorted by descending confidence signal,
-and we compute the mean IoU of the top $c$ fraction (coverage).
-An ideal signal produces a steeply decreasing curve: accepting only
-the most confident images yields a substantially higher mean quality
-than accepting all of them.
-
-We compare three signals: (1) \texttt{tta\_iou\_mean}, (2) mean
-detection confidence (\texttt{conf\_score\_mean}), and (3) the
-out-of-fold predicted IoU from the full RF meta-regressor.
-A random ordering serves as baseline.
-
-Figure~\ref{fig:risk_coverage} shows the curves for both datasets.
-Table~\ref{tab:risk_coverage} reports mean IoU at selected coverage
-levels.
+A quality estimator that operates without ground-truth annotations
+directly enables \emph{selective prediction}~\cite{geifman2017}:
+accepting a prediction only when the estimated IoU exceeds a threshold
+and routing uncertain images to human review otherwise.
+To quantify this benefit empirically we construct \textbf{risk--coverage
+curves}: images are ranked by descending confidence signal and we report
+mean IoU of the top $c$ fraction (coverage).
+We compare three signals: (1)~\texttt{tta\_iou\_mean}, (2)~mean
+detection confidence, and (3)~the out-of-fold predicted IoU from the RF
+meta-regressor, with random ordering as baseline.
+Figure~\ref{fig:risk_coverage} and Table~\ref{tab:risk_coverage}
+summarise the results for both datasets.
 
 \begin{figure}[t]
   \centering
-  \includegraphics[width=0.97\textwidth]{falco_risk_coverage_v9.png}
+  \includegraphics[width=0.97\textwidth]{falco_risk_coverage_v10.png}
   \caption{Risk--coverage curves for selective prediction on CA (left)
   and Glass (right) datasets.
   At 20\% coverage (accepting only the most confident fifth of images),
@@ -750,7 +743,8 @@ levels.
   on Glass relative to accepting all images.
   TTA consistency alone achieves gains of $+0.127$ (CA) and $+0.105$
   (Glass), outperforming the raw Mask-RCNN detection confidence at
-  every coverage level.}
+  every coverage level.
+  Shaded band: 5th--95th percentile of random ordering over 500 shuffles.}
   \label{fig:risk_coverage}
 \end{figure}
 
@@ -775,20 +769,30 @@ Meta-regressor (RF)  & 0.509 \small{(+.116)} & 0.536 \small{(+\textbf{.143})} & 
 \end{tabular}
 \end{table}
 
-Three findings stand out.
-\textbf{TTA beats raw detection confidence} at every coverage level:
-a practitioner using only \texttt{tta\_iou\_mean}---with no
-meta-regressor training---already obtains substantially better
-selective prediction than trusting the Mask-RCNN score alone.
-\textbf{The meta-regressor refines the ranking further}, especially
-at low coverage where the additional signal from hand-crafted and
-multi-threshold features matters most.
-\textbf{The random baseline is flat}, confirming the gains are genuine.
-At 20\% coverage, accepting only the most confident fifth of images
-raises mean IoU from $0.393 \to 0.536$ on CA and $0.487 \to 0.631$
-on Glass ($+36\%$ and $+29\%$ relative improvement), providing a
-concrete, operationally meaningful benefit for quality-sensitive
-workflows.
+The predicted quality score supports downstream decision-making
+\emph{after inference but before action is taken}:
+
+\begin{itemize}[leftmargin=1.5em,itemsep=2pt,topsep=4pt]
+  \item \textbf{Selective abstention}: images with estimated IoU below a
+        threshold $\tau$ are flagged for human review.
+        The threshold can be calibrated on a held-out validation set to
+        achieve a target false-abstention rate or a target precision on
+        flagged images. At 20\% coverage, the RF meta-regressor raises
+        mean IoU from $0.393 \to 0.536$ on CA and $0.487 \to 0.631$ on
+        Glass ($+36\%$ and $+29\%$ relative improvement).
+
+  \item \textbf{Shift detection}: a sustained downward drift in the
+        distribution of predicted scores over an incoming image stream
+        signals a potential dataset shift without requiring any
+        ground-truth labels. This is particularly valuable in long-running
+        inspection pipelines where distribution shift is gradual.
+
+  \item \textbf{Risk-aware audit trails}: predicted scores can be logged
+        alongside decisions to support explainability and accountability in
+        regulated domains. A score of 0.3 documented at decision time
+        provides evidence that the system flagged the image as uncertain,
+        even if a ground-truth assessment is only available later.
+\end{itemize}
 
 %% ── 5. Discussion ────────────────────────────────────────────────────────────
 \section{Discussion}
