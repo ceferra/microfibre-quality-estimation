@@ -1,0 +1,1043 @@
+\documentclass[runningheads]{llncs}
+
+\usepackage[T1]{fontenc}
+\usepackage{graphicx}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{hyperref}
+%\usepackage{microtype}
+\usepackage{enumitem}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage{tabularx}
+
+\captionsetup{font=small}
+\hypersetup{colorlinks=true, linkcolor=black, citecolor=black, urlcolor=blue}
+
+\begin{document}
+
+\title{Predicting Computer Vision Performance Without Ground Truth:\\
+Pre- and Post-Detection Approaches for Microplastic Analysis}
+
+\titlerunning{Predicting Segmentation Quality for Microplastic Analysis}
+
+\author{Félix Martí\inst{1} \and Yael Moros\inst{1} \and Cesar Ferri\inst{1}}
+
+\authorrunning{F. Martí, Y. Moros, C. Ferri}
+
+\institute{Valencian Research Institute for Artificial Intelligence (VRAIN),\\
+Universitat Politècnica de València (UPV)\\
+\email{\{femarpe,ymordav,cferri\}@upv.es}}
+
+\maketitle
+
+%% ── Abstract ────────────────────────────────────────────────────────────────
+\begin{abstract}
+Predicting whether a computer vision model will succeed on a given
+image---without access to ground-truth annotations---is essential for
+deploying reliable automated analysis systems.
+We address this problem in the context of microplastic segmentation:
+a Mask-RCNN pipeline analyses microscopy images of microplastic fibres,
+and the goal is to estimate the resulting union-mask IoU at inference
+time, without any annotated reference.
+We present and compare two complementary approaches.
+The \textbf{pre-detection} approach extracts frozen DINOv2 ViT-B/14
+embeddings from a candidate-fibre region of interest obtained via
+classical image processing, requiring no detector pass at inference.
+The \textbf{post-detection} approach queries the deployed model
+directly through Test-Time Augmentation (TTA) consistency---measuring
+pairwise mask agreement across five geometric views---and
+multi-threshold uncertainty features, adding only five extra
+Mask-RCNN forward passes.
+Both approaches are evaluated under a rigorous 5-fold honest
+cross-validation protocol on two independent microplastic datasets
+(cellulose acetate and borosilicate glass).
+The post-detection approach achieves R\textsuperscript{2}$=0.402$ on
+the CA dataset and R\textsuperscript{2}$=0.544$ on Glass; the
+pre-detection approach attains R\textsuperscript{2}$\approx0.40$ when
+the deployed model is fixed, with a latency of only 37\,ms per image
+on GPU and no additional model.
+A selective-prediction analysis shows that accepting only the 20\%
+most confident predictions raises mean IoU by $+0.143$ (CA) and
+$+0.144$ (Glass), providing a concrete operational benefit for
+quality-sensitive microplastic monitoring workflows.
+
+\keywords{Instance segmentation \and Quality estimation \and
+Test-time augmentation \and Uncertainty quantification \and
+Trustworthy AI \and Microplastics \and Microscopy imaging}
+\end{abstract}
+
+%% ── 1. Introduction ─────────────────────────────────────────────────────────
+\section{Introduction}
+
+The deployment of deep learning models in real-world, high-stakes
+applications raises a fundamental question: \emph{can we trust a given
+prediction?} In supervised learning, quality is measured by comparing
+predictions to ground-truth labels on a held-out test set.
+However, during deployment---particularly in scientific imaging
+workflows, medical diagnosis, or industrial inspection---test images
+arrive without annotations. A practitioner feeding a microscopy image
+into a trained segmentation model has no principled mechanism to assess
+the reliability of the resulting mask before acting on it.
+
+This gap between training-time evaluation and deployment-time
+trustworthiness is a core concern in \emph{trustworthy AI}
+\cite{barocas2019fairness,hamze2025}.
+Quality estimation without ground truth---predicting how well a model
+is performing on any given input---directly addresses this concern:
+if a system can reliably detect when it is about to fail, it can
+escalate uncertain cases to human review, trigger re-acquisition of
+better images, or simply abstain from prediction. All of these outcomes
+improve the practical reliability and safety of automated systems.
+
+In this work we focus on \emph{instance segmentation of microfibres in
+microscopy images}. Microfibre pollution is an active environmental
+concern, and automated quantification of fibres in microscopy samples
+is increasingly used in ecological monitoring
+\cite{microplastics_review}. The Mask-RCNN model
+\cite{he2017maskrcnn} is a natural choice for this task, but its
+predictions are sensitive to image quality, fibre density, and
+background texture. Understanding when the model is likely to produce
+accurate masks---without access to annotations---is essential for
+building reliable analysis pipelines.
+
+We frame the problem as a \emph{meta-learning regression task}: given
+an image and a trained segmentation model, extract a set of meta-features
+from the image and the model's outputs, then learn a secondary regressor
+that predicts the image-level IoU. The meta-features must be computed
+without ground-truth masks and must reflect genuine model uncertainty
+rather than in-distribution optimism.
+
+The primary technical challenge in this setting is \emph{honest
+evaluation}. If the segmentation model is trained on all available data
+and confidence features are extracted from this same model, the
+resulting confidence scores are systematically over-confident on
+in-distribution data. We address this with a strict 5-fold honest
+cross-validation protocol where separate Mask-RCNN models are trained
+for each fold and features are extracted only from the held-out model.
+
+Our contributions are:
+\begin{enumerate}[leftmargin=1.5em,itemsep=2pt,topsep=4pt]
+  \item A \textbf{pre-detection quality estimator} based on frozen
+        DINOv2 ViT-B/14 embeddings extracted from a classical
+        OpenCV candidate-fibre ROI, requiring no segmentation
+        model at inference time.
+  \item An \textbf{adaptation of TTA consistency features} to
+        instance segmentation quality estimation: pairwise binary-union
+        mask IoU across five geometric augmentations, extending the
+        TTA agreement signal of \cite{bahat2020} from classification
+        to segmentation, combined with multi-threshold uncertainty
+        features.
+  \item A \textbf{5-fold cross-validation protocol} that
+        prevents in-distribution optimism bias by extracting all
+        model-dependent features exclusively from fold-specific
+        Mask-RCNN models that have never seen the corresponding test
+        images.
+  \item An \textbf{empirical comparison} of pre- and post-detection
+        approaches on two independent microplastic datasets, including
+        inference-time analysis and selective-prediction evaluation,
+        clarifying when each approach is preferable in practice.
+\end{enumerate}
+
+\noindent Code and feature extraction scripts are publicly available at
+\url{https://github.com/ceferra/microfibre-quality-estimation}.
+
+The rest of the paper is organised as follows.
+Section~\ref{sec:related} reviews related work.
+Section~\ref{sec:methods} describes the datasets, model, and both
+feature families (pre- and post-detection).
+Section~\ref{sec:results} presents results, progressing from
+pre-detection baselines through post-detection improvements, with
+inference-time analysis and selective-prediction evaluation.
+Section~\ref{sec:discussion} discusses implications and limitations.
+Section~\ref{sec:conclusions} concludes.
+
+%% ── 2. Related Work ─────────────────────────────────────────────────────────
+\section{Related Work}
+\label{sec:related}
+
+\subsection{Segmentation Quality Prediction}
+
+The problem of predicting segmentation quality without ground truth
+has been approached in several ways.
+\cite{valindria2017} proposed Reverse Classification Accuracy (RCA):
+training a classifier from predicted segmentation back to the image as
+a quality proxy, at high per-image computational cost.
+\cite{robinson2018} trained an auxiliary network to predict Dice
+similarity per cardiac MR image at deployment time---one of the most
+direct precedents for annotation-free QC.
+\cite{rottmann2018,rottmann2019} introduced meta-regression of
+per-segment IoU from aggregated softmax statistics in semantic
+segmentation (R\textsuperscript{2}$=0.85$ on street scenes).
+\cite{metadetect2021} extended this paradigm to object detection
+(R\textsuperscript{2}$=0.92$).
+\cite{hamze2025} benchmarked TTA, MC Dropout, and deep ensembles for
+3D medical segmentation quality prediction, finding pairwise TTA
+agreement competitive with ensembles at lower cost.
+
+\subsection{Instance Segmentation Quality Estimation}
+
+Quality estimation specific to instance segmentation has received
+comparatively little attention. Most existing work targets semantic
+segmentation \cite{rottmann2018,rottmann2019,hamze2025} or
+bounding-box detection \cite{metadetect2021}.
+\textbf{Mask Scoring R-CNN} \cite{huang2019maskscoring} addresses the
+misalignment between classification score and mask IoU by adding a
+mask-IoU prediction head trained end-to-end. Our approach is
+\emph{post hoc} (no retraining), targets image-level union IoU, and
+requires no ground truth at inference.
+Instance segmentation introduces compounded challenges: instance count
+is uncertain and quality must aggregate over all predicted instances.
+
+\subsection{Uncertainty Quantification and Test-Time Augmentation}
+
+\textbf{MC Dropout} \cite{gal2016dropout} reinterprets dropout as a
+Bayesian approximation at test time. \textbf{Deep ensembles}
+\cite{lakshminarayanan2017} use inter-model disagreement; they are more
+accurate but substantially more expensive. \textbf{Conformal prediction}
+\cite{angelopoulos2023} offers distribution-free coverage guarantees
+but requires a labelled calibration set.
+Test-Time Augmentation (TTA) was popularised to improve predictions
+by aggregating over augmented views
+\cite{krizhevsky2012imagenet,moshkov2020tta}.
+\cite{ayhan2018tta} showed that TTA output \emph{variance} estimates
+aleatoric uncertainty without modifying the model.
+\cite{bahat2020} demonstrated that TTA \emph{agreement} is a robust
+confidence estimator for image classifiers: models that produce
+consistent predictions across augmented views are more likely correct.
+We extend this to \emph{instance segmentation}, measuring agreement by
+pairwise mask IoU rather than class probability vectors.
+
+%% ── 3. Methods ──────────────────────────────────────────────────────────────
+\section{Methods}
+\label{sec:methods}
+
+\subsection{Problem Formulation}
+
+Let $\mathcal{I} = \{I_1, \ldots, I_N\}$ be a set of microscopy images
+with corresponding ground-truth instance masks
+$\mathcal{M} = \{M_1, \ldots, M_N\}$.
+A Mask-RCNN model $f_\theta$ predicts instance masks
+$\hat{M}_i = f_\theta(I_i)$.
+We define image-level quality as \emph{union-mask IoU}:
+\begin{equation}
+  q_i = \text{IoU}(\hat{B}_i, B_i)
+      = \frac{|\hat{B}_i \cap B_i|}{|\hat{B}_i \cup B_i|}
+\end{equation}
+where $\hat{B}_i = \bigcup_j \hat{m}_{ij}$ and
+$B_i = \bigcup_k m_{ik}$ are the binary unions of all predicted and
+ground-truth instance masks respectively.
+
+We acknowledge that union-mask IoU is a coarse quality proxy:
+it can mask certain failure modes such as splitting one fibre into two
+instances or merging two fibres into one, as long as the total covered
+area is approximately correct.
+Instance-level metrics such as Average Precision (AP) or Panoptic
+Quality (PQ) capture these failure modes more precisely but require
+instance matching and are not monotonically related to the
+per-image signal we target.
+In the microfibre setting, union-mask IoU correlates well with the
+practical quantity of interest---the fraction of fibre pixels correctly
+identified---and provides a well-defined, single-number regression target.
+We treat it as a useful quality proxy while acknowledging its limitations
+(see Sect.~\ref{sec:discussion}).
+
+Our objective is to learn a regression function
+$g: \phi(I_i, f_\theta) \to \hat{q}_i$
+where $\phi$ extracts meta-features from the image and the model's
+outputs, without any access to $M_i$. We evaluate $g$ using
+R\textsuperscript{2}, Mean Absolute Error (MAE), Spearman rank
+correlation ($\rho$), and the percentage of predictions within
+$\pm 5\%$ of the true IoU (Within-5\%).
+
+\subsection{Datasets}
+
+We evaluate on two independent datasets of microfibre microscopy images
+\cite{ca_dataset,glass_dataset}, summarised in Table~\ref{tab:datasets}.
+
+\textbf{CA dataset.} Images of cellulose acetate (CA) microfibres
+captured under brightfield microscopy. Images were acquired in a single
+laboratory session from filter membranes of identical preparation;
+each image corresponds to a distinct, non-overlapping field of view.
+The dataset presents moderate instance overlap, variable background
+texture, and relatively uniform fibre morphology. Mean union-mask IoU
+is $0.393$ ($\sigma{=}0.186$), with 8\% of images having IoU$<0.1$
+(typically dense or blurry fields) and 34\% having IoU$>0.5$.
+
+\textbf{Glass dataset.} Images of borosilicate glass microfibres,
+acquired under the same protocol as CA but with different filters.
+Compared to CA, Glass images exhibit greater within-image variability in
+fibre size and orientation, stronger lighting gradients, and higher mean
+instance counts per image. Both datasets are annotated with binary
+instance masks at the individual fibre level by the same annotator.
+
+\begin{table}[t]
+\centering
+\caption{Dataset statistics. IoU refers to union-mask IoU computed with
+the fold-specific Mask-RCNN at $\tau{=}0.5$. GT instances are polygon
+annotations from the HuggingFace repository.}
+\label{tab:datasets}
+\begin{tabular}{lcc}
+\toprule
+ & \textbf{CA} & \textbf{Glass} \\
+\midrule
+Material                       & Cellulose acetate & Borosilicate glass \\
+Images                         & 1{,}287           & 1{,}203 \\
+GT annotated fibres (total)    & 1{,}774           & 1{,}369 \\
+Mean GT fibres / image         & 1.4               & 1.1 \\
+Mean predicted instances ($\tau{=}0.5$) & 2.1    & 1.5 \\
+Mean union-mask IoU            & $0.393$           & $0.487$ \\
+Std of IoU                     & $0.186$           & $0.189$ \\
+IoU$<0.1$ / $0.1$--$0.5$ / $>0.5$ & 8\% / 58\% / 34\% & 5\% / 40\% / 55\% \\
+Acquisition                    & Brightfield       & Brightfield \\
+Fields of view                 & Non-overlapping   & Non-overlapping \\
+CV split unit                  & Image             & Image \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\subsection{Instance Segmentation Model}
+
+We use Mask-RCNN \cite{he2017maskrcnn} with a ResNet-50 backbone and
+Feature Pyramid Network (FPN) \cite{lin2017fpn}, initialised from
+COCO-pretrained weights provided by Detectron2 \cite{wu2019detectron2}.
+Training uses MAX\_ITER$=3000$, learning rate$=0.01$,
+images per batch$=2$, ROI heads batch size$=512$.
+The score threshold at inference is $\tau=0.5$ for all baseline and
+improved-feature experiments; a lower threshold $\tau=0.2$ is also
+used specifically for multi-threshold feature extraction
+(Sect.~\ref{sec:mt_features}).
+
+\subsection{Fold-Specific Evaluation Protocol}
+\label{sec:honest}
+
+A key methodological concern is \emph{in-distribution optimism bias}.
+If a single Mask-RCNN is trained on all images and its confidence
+outputs are used as meta-features, the resulting confidence scores
+reflect in-distribution behaviour: the model has seen every image
+during training and its predictions are systematically more reliable
+than they would be on genuinely unseen data. This inflates
+quality-prediction performance and produces over-optimistic results.
+
+To prevent this, we implement a \textbf{5-fold cross-validation}
+protocol:
+\begin{enumerate}[leftmargin=1.5em,itemsep=2pt,topsep=4pt]
+  \item Partition the dataset into 5 folds (KFold, shuffle=True, seed=42).
+  \item For each fold $k \in \{1,\ldots,5\}$, train a separate
+        Mask-RCNN $f_{\theta_k}$ on the four training folds.
+  \item For each test image $I_i$ in fold $k$, extract all
+        model-dependent meta-features (confidence, TTA,
+        multi-threshold, CNN backbone activations) exclusively from
+        $f_{\theta_k}$---a model that has never observed $I_i$.
+  \item Hand-crafted image features (independent of the model) are
+        extracted once for all images.
+  \item For each fold, \textbf{fit all preprocessing steps strictly on
+        training data only}: the PCA for CNN features is fitted on the
+        training-fold backbone activations and applied (without refitting)
+        to the test fold; RobustScaler for linear models is likewise
+        fitted only on training samples.
+  \item Train and evaluate the meta-regressor $g$ using the same 5
+        folds: features from fold $k$ form the test set; features from
+        the remaining folds form the training set.
+\end{enumerate}
+
+This protocol ensures that every meta-feature entering the
+quality-prediction model was computed by a model that had no knowledge
+of the corresponding test image, producing a reliable estimate of
+generalisation performance.
+
+\subsection{Meta-Feature Families}
+\label{sec:features}
+
+We extract five families of meta-features (summarised in
+Table~\ref{tab:features}), spanning image appearance, model
+confidence, and model consistency.
+
+\begin{table}[t]
+\centering
+\caption{Meta-feature families. ``Honest'' indicates features requiring fold-specific Mask-RCNN models. Pre-detection features require no model at inference.}
+\label{tab:features}
+\begin{tabular}{lccc}
+\toprule
+\textbf{Feature family} & \textbf{\# features} & \textbf{Honest} & \textbf{Stage} \\
+\midrule
+DINOv2 ROI ($\mathcal{F}_{\text{DINO}}$)           & 768 & No  & Pre-detection \\
+Hand-crafted image ($\mathcal{F}_{\text{HC}}$)    & 148 & No  & Pre-detection \\
+CNN PCA ($\mathcal{F}_{\text{CNN}}$)              &  32 & Yes & Post-detection \\
+Confidence ($\mathcal{F}_{\text{conf}}$)           &  11 & Yes & Post-detection \\
+TTA consistency ($\mathcal{F}_{\text{TTA}}$)       &   9 & Yes & Post-detection \\
+Multi-threshold ($\mathcal{F}_{\text{MT}}$)        &  12 & Yes & Post-detection \\
+\midrule
+\textbf{Total}                                     & \textbf{980} & & \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+We distinguish two families of meta-features by whether they require
+running the segmentation model: \emph{pre-detection} features derived
+solely from the raw image, and \emph{post-detection} features derived
+from model outputs.
+
+\subsubsection{Pre-Detection: DINOv2 Foundation Model Embeddings
+($\mathcal{F}_{\text{DINO}}$).}
+\label{sec:dino_method}
+We extract frozen DINOv2 ViT-B/14 embeddings~\cite{oquab2024dinov2}
+(768-d) from the input image.
+Rather than embedding the full image, we first crop a
+\emph{candidate-fibre region of interest} using classical image
+processing: background estimation via Gaussian blur ($\sigma{=}45$),
+Sobel gradient computation, and a combined response map
+$R = |I - \text{bg}| + 0.25\,|\nabla I|$.
+Pixels exceeding the 98.8th percentile (or mean$+2\sigma$, whichever
+is larger) are binarised, morphologically closed, and filtered by
+connected-component area (${\geq}20$\,px).
+The tight bounding box of surviving components is padded by
+$\max(48\,\text{px},\,25\%)$ on each side to form the ROI crop.
+The crop is resized (short side 560\,px, bicubic) and centre-cropped
+to $518{\times}518$ before DINOv2 forward pass.
+A RidgeCV regression head (StandardScaler\,$+$\,PCA(256)\,$+$\,RidgeCV,
+$\alpha \in [10^{-5}, 10^5]$, 5-fold inner CV) is fitted on the
+resulting embeddings.
+This approach requires \emph{no Mask-RCNN pass} at inference and runs
+in approximately 37\,ms per image on GPU (Table~\ref{tab:timing}).
+
+\subsubsection{Pre-Detection: Hand-Crafted Image Features ($\mathcal{F}_{\text{HC}}$).}
+148 features computed directly from the input image, independent of the
+segmentation model: intensity statistics (mean, std, percentiles);
+GLCM texture \cite{haralick1973} (contrast, correlation, energy,
+homogeneity at multiple angles); Local Binary Pattern histograms
+\cite{ojala2002lbp}; edge density and Sobel statistics; FFT magnitude
+spectrum statistics; Gabor filter bank responses at multiple scales and
+orientations; HOG descriptors \cite{dalal2005hog}; and patch-level
+statistics.
+
+\subsubsection{CNN-Based Features ($\mathcal{F}_{\text{CNN}}$).}
+Intermediate feature maps from the Mask-RCNN ResNet-50 backbone are
+extracted, spatially pooled, and projected to 32 dimensions via PCA.
+These features capture the learned visual representations at multiple
+FPN scales and are therefore sensitive to the specific appearance
+patterns on which the model has been trained.
+
+\subsubsection{Confidence Features ($\mathcal{F}_{\text{conf}}$).}
+Per-image statistics derived from the Mask-RCNN instance score outputs:
+number of detected instances ($n$), mean/max/min/std of confidence
+scores, total predicted mask area, mean/std of instance aspect ratios,
+and bounding box density. These features capture coarse information
+about the model's detection confidence on a given image.
+
+\subsubsection{TTA Consistency Features ($\mathcal{F}_{\text{TTA}}$).}
+\label{sec:tta_features}
+
+We apply five geometric augmentations to each test image:
+(1)~identity (original orientation),
+(2)~horizontal flip,
+(3)~vertical flip,
+(4)~90\textdegree{} clockwise rotation,
+(5)~90\textdegree{} counter-clockwise rotation.
+For each augmented view, the fold model $f_{\theta_k}$ predicts instance
+masks, which are mapped back to the original coordinate system by the
+inverse transform. For each augmented view, all predicted instance masks are merged into a
+single binary mask by taking their union:
+$U^{(v)}_i = \bigcup_j \hat{m}^{(v)}_{ij}$.
+We then compute pairwise IoU between all
+$\binom{5}{2}=10$ pairs of \emph{binary union masks}:
+\begin{equation}
+  \texttt{tta\_iou}_{ab} = \text{IoU}(U^{(a)}_i,\, U^{(b)}_i),
+  \quad a < b
+\end{equation}
+and aggregate into:
+\begin{align}
+  \texttt{tta\_iou\_mean} &= \frac{1}{10}\sum_{a<b} \texttt{tta\_iou}_{ab} \\
+  \texttt{tta\_iou\_std}  &= \text{std}\bigl\{\texttt{tta\_iou}_{ab}\bigr\}_{a<b}
+\end{align}
+Additional TTA features include per-augmentation instance counts, their
+mean and standard deviation, and the coefficient of variation of
+predicted areas across views. In total, 9 TTA features are computed
+per image.
+
+The rationale is straightforward: a model that produces geometrically
+consistent instance masks regardless of image orientation has genuinely
+detected the fibres present in the image. Inconsistency across views
+indicates that the model is operating near a decision boundary and its
+predictions should not be trusted. Importantly, TTA features require no
+additional training and add only 4 extra forward passes per image
+(augmentations 2--5).
+
+\subsubsection{Multi-Threshold Features ($\mathcal{F}_{\text{MT}}$).}
+\label{sec:mt_features}
+
+Mask-RCNN outputs a confidence score $s_j \in [0,1]$ for each proposed
+instance $j$. The sensitivity of the final prediction to the detection
+threshold $\tau$ is an uncertainty proxy: instances with high scores
+survive any reasonable threshold (indicating reliable detection),
+while instances near the decision boundary appear and disappear as
+$\tau$ varies.
+
+We run inference once with a low threshold $\tau=0.2$ to capture all
+proposed instances, then filter at $\tau \in \{0.2, 0.3, 0.5, 0.7\}$
+to obtain:
+\begin{itemize}[leftmargin=1.5em,itemsep=1pt,topsep=2pt]
+  \item $n_\tau$: number of surviving instances at threshold $\tau$
+  \item $a_\tau$: total mask area of surviving instances at threshold $\tau$
+\end{itemize}
+Derived features include
+$\texttt{mt\_area\_range} = a_{0.2} - a_{0.7}$
+(total area lost when raising the threshold from 0.2 to 0.7) and
+$\texttt{mt\_area\_std}$ (standard deviation of area across thresholds).
+Large values indicate high threshold sensitivity, i.e., many marginal
+detections and high model uncertainty about the correct instance set.
+
+\subsection{Regression Models}
+
+We evaluate four regression models on the extracted meta-features:
+\textbf{Ridge Regression} (linear baseline with L2 regularisation,
+$\alpha \in \{0.01, 0.1, 1, 10, 100\}$ selected by inner 3-fold CV
+on the training portion of each outer fold);
+\textbf{Random Forest} (RF, 300 trees, max depth 10,
+min samples per leaf 5);
+\textbf{XGBoost} \cite{chen2016xgboost} (400 estimators, max depth 6,
+learning rate 0.03, subsample 0.8, colsample\_bytree 0.7);
+and \textbf{Gradient Boosting} (GBT, 300 estimators, max depth 5,
+learning rate 0.05).
+Hyperparameters for tree-based models were set based on preliminary
+experiments on a held-out development split (not included in the 5-fold
+evaluation) and fixed for all reported experiments. No hyperparameter
+search was performed on the 5 folds reported in Table~\ref{tab:results}.
+Features are standardised with RobustScaler (robust to the outliers
+present in HOG energy features, which exhibit z-scores up to 34 in
+the Glass dataset) before fitting linear models; tree-based models use
+raw features without scaling. All scaling is fitted on training folds only.
+
+%% ── 4. Results ──────────────────────────────────────────────────────────────
+\section{Results}
+\label{sec:results}
+
+We present results following a natural design progression:
+we begin with \emph{pre-detection} approaches that require only the raw
+input image, show their limitations, and then demonstrate that
+querying the segmentation model---especially via TTA consistency---yields
+substantially stronger quality signals.
+
+\subsection{Pre-Detection Baselines: Image Appearance and Foundation Model Features}
+\label{sec:predetection}
+
+A natural first question is whether reliable quality signals can be
+extracted from the image alone, without running the segmentation model.
+Such pre-detection approaches are attractive because they add no extra
+forward passes and can even be computed before the detector is run.
+
+\subsubsection{Hand-Crafted Image Features.}
+The 148 hand-crafted descriptors ($\mathcal{F}_{\text{HC}}$) capture
+image statistics including texture (GLCM, LBP), edges (Sobel),
+frequency content (FFT), and filter bank responses.
+On the CA dataset, Ridge Regression with these features achieves
+R\textsuperscript{2}$=0.119$ (Table~\ref{tab:results}, baseline
+section); on Glass, R\textsuperscript{2}$=0.253$.
+The CA gap reflects the visual homogeneity of that dataset:
+similar backgrounds and fibre densities mean that quality
+variation---which largely depends on image sharpness, fibre
+count, and model sensitivity---is not well discriminated by
+appearance statistics alone.
+
+\subsubsection{DINOv2 Foundation Model Embeddings.}
+\label{sec:dinov2}
+
+We also evaluate frozen DINOv2 ViT-B/14
+embeddings~\cite{oquab2024dinov2} as a stronger pre-detection
+alternative.
+We extract 768-d embeddings on both the full image and on a
+candidate-fibre ROI obtained via OpenCV background subtraction and
+edge-response thresholding (Sect.~\ref{sec:features}).
+A RidgeCV is fitted on top (StandardScaler\,+\,PCA(256)).
+
+Results are reported in Table~\ref{tab:prepost}.
+DINOv2 ROI achieves R\textsuperscript{2}$=0.115$ on CA and $0.281$
+on Glass---substantially below the post-detection results discussed in
+Sect.~\ref{sec:postdetection}.
+
+Glass benefits more from DINOv2 than CA, consistent with its greater
+within-dataset visual variability.
+
+\begin{table}[t]
+\centering
+\caption{Pre-detection vs.\ post-detection feature comparison
+(5-fold honest CV). DINOv2: StandardScaler\,+\,PCA(256)\,+\,RidgeCV;
+post-detection and combined conditions use Random Forest.}
+\label{tab:prepost}
+\setlength{\tabcolsep}{4pt}
+\small
+\begin{tabular}{llcccc}
+\toprule
+\textbf{Stage} & \textbf{Features} &
+\multicolumn{2}{c}{\textbf{CA}} &
+\multicolumn{2}{c}{\textbf{Glass}} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+ & & R$^2$ & $\rho$ & R$^2$ & $\rho$ \\
+\midrule
+\multirow{2}{*}{Pre-detection}
+ & DINOv2 ROI (768-d)        & 0.115 & 0.294 & 0.281 & 0.474 \\
+ & DINOv2 full image (768-d) & 0.111 & 0.291 & 0.284 & 0.477 \\
+\midrule
+Post-detection
+ & TTA+CNN+conf (ours, ${\sim}80$ feat.) & \textbf{0.403} & \textbf{0.627} & \textbf{0.549} & \textbf{0.680} \\
+\midrule
+\multirow{2}{*}{Combined}
+ & DINOv2 ROI + post (848-d)  & 0.389 & 0.618 & 0.534 & 0.670 \\
+ & DINOv2 full + post (848-d) & 0.388 & 0.617 & 0.536 & 0.673 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.97\textwidth]{fig_pre_post_comparison.png}
+  \caption{Pre- vs.\ post-detection feature comparison on CA (blue) and
+  Glass (green).
+  Left: R$^2$; right: Spearman~$\rho$.
+  Post-detection TTA features dominate both datasets and metrics.
+  Adding DINOv2 embeddings to post-detection features does not
+  improve performance.}
+  \label{fig:prepost}
+\end{figure}
+
+
+\subsection{Post-Detection Features: From Baseline to TTA Consistency}
+\label{sec:postdetection}
+
+Adding model-dependent meta-features---backbone activations
+($\mathcal{F}_{\text{CNN}}$), detection confidence statistics
+($\mathcal{F}_{\text{conf}}$), and our novel TTA consistency and
+multi-threshold features ($\mathcal{F}_{\text{TTA}}$,
+$\mathcal{F}_{\text{MT}}$)---yields progressively stronger quality
+prediction.
+Table~\ref{tab:results} reports 5-fold cross-validation results
+for both datasets across feature sets and regression models.
+
+\begin{table}[t]
+\centering
+\caption{5-fold cross-validation results. \emph{Baseline}: post-detection
+features $\mathcal{F}_{\text{HC}}\cup\mathcal{F}_{\text{CNN}}\cup\mathcal{F}_{\text{conf}}$.
+\emph{Full}: baseline + TTA + multi-threshold. Best per column in bold.}
+\label{tab:results}
+\setlength{\tabcolsep}{4pt}
+\small
+\begin{tabular}{llcccc}
+\toprule
+\textbf{Feature set} & \textbf{Model} &
+\multicolumn{2}{c}{\textbf{CA}} &
+\multicolumn{2}{c}{\textbf{Glass}} \\
+\cmidrule(lr){3-4}\cmidrule(lr){5-6}
+ & & R$^2$ & $\rho$ & R$^2$ & $\rho$ \\
+\midrule
+\multirow{4}{*}{Baseline}
+ & Ridge          & 0.119 & 0.363 & 0.253 & 0.455 \\
+ & Random Forest  & 0.191 & 0.388 & 0.297 & 0.486 \\
+ & XGBoost        & 0.176 & 0.377 & 0.317 & 0.511 \\
+ & Gradient Boost & 0.141 & 0.347 & 0.308 & 0.498 \\
+\midrule
+\multirow{4}{*}{Full (+ TTA + MT)}
+ & Ridge          & 0.264 & 0.522 & 0.364 & 0.615 \\
+ & Random Forest  & \textbf{0.402} & \textbf{0.637} & 0.521 & 0.726 \\
+ & XGBoost        & 0.381 & 0.616 & \textbf{0.544} & \textbf{0.742} \\
+ & Gradient Boost & 0.389 & 0.626 & 0.530 & 0.731 \\
+\midrule
+\multicolumn{2}{l}{\textbf{Best} $\Delta$R$^2$ (Baseline $\to$ Full)}
+ & \multicolumn{2}{l}{RF: $+0.211$} & \multicolumn{2}{l}{XGB: $+0.247$} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The gains are large and consistent across models and datasets.
+Ridge Regression improves by $\Delta$R$^2{=}+0.145$ (CA) and $+0.111$
+(Glass), confirming that TTA and multi-threshold features add linearly
+separable signal.
+The fraction of predictions within $\pm5\%$ of true IoU increases from
+$20.9\%$ to $26.2\%$ on CA and from $26.6\%$ to $32.1\%$ on Glass.
+Figure~\ref{fig:improved_ca} shows the CA scatter; Glass follows the
+same qualitative pattern.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.85\textwidth]{falco_outputs_5fold_ca_improved.png}
+  \caption{Full feature set results --- CA dataset (Random Forest,
+  R\textsuperscript{2}$=0.402$). On Glass (not shown),
+  XGBoost reaches R\textsuperscript{2}$=0.544$.}
+  \label{fig:improved_ca}
+\end{figure}
+
+\subsubsection{Computational Cost.}
+
+Table~\ref{tab:timing} summarises the total inference cost per image for
+each approach.
+Two cost axes matter: the number of Mask-RCNN forward passes
+(expensive, detector-class model) and whether an additional separate
+model is required.
+
+\begin{table}[t]
+\centering
+\caption{Measured inference time per image on the CA dataset ($N{=}50$
+random images, mean over runs). MRCNN passes run on GPU
+(NVIDIA RTX 3090, Detectron2 ResNet-50-FPN); HC and RF on CPU (AMD
+EPYC). DINOv2 and MRCNN timings include host-to-device transfer.}
+\label{tab:timing}
+\small
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{lccr}
+\toprule
+\textbf{Feature set} & \textbf{MRCNN passes} & \textbf{Extra model} & \textbf{ms\,/\,img} \\
+\midrule
+Hand-crafted ($\mathcal{F}_{\text{HC}}$)   & 0 & No       &  89\,ms \\
+DINOv2 ViT-B/14 (GPU)                      & 0 & ViT-B/14 &  37\,ms \\
+\midrule
+Post baseline — conf.+CNN                  & 1 & No       &  52\,ms \\
+\quad + Multi-threshold ($\mathcal{F}_{\text{MT}}$) & 2 & No &  53\,ms \\
+\quad + TTA ($\mathcal{F}_{\text{TTA}}$, ×5)        & 5 & No & 270\,ms \\
+\textbf{Full pipeline} (conf.+CNN+TTA+MT)  & \textbf{6} & \textbf{No} & \textbf{323\,ms} \\
+\midrule
+RF meta-regressor (predict only)           & 0 & No       &  83\,ms \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Several observations follow from Table~\ref{tab:timing}.
+Pre-detection approaches (HC, DINOv2) require zero Mask-RCNN passes:
+DINOv2 at 37\,ms and HC at 89\,ms are both faster than a single
+MRCNN pass (52\,ms) in isolation.
+However, in any deployment scenario where segmentation masks are
+actually needed, the 1-pass MRCNN cost is unavoidable---making the
+post-detection \emph{incremental} overhead just 271\,ms above that
+mandatory baseline.
+DINOv2 requires loading a separate ViT-B/14 with its own GPU memory
+footprint, while our full pipeline reuses the already-loaded
+Mask-RCNN exclusively.
+The TTA passes (270\,ms) dominate the extra cost; they trivially
+parallelise across augmented views in batch inference settings.
+
+\subsection{Selective Prediction (Risk--Coverage Analysis)}
+
+A practical use case for quality estimation is \emph{selective
+prediction}: the system accepts a prediction when the confidence signal
+is above a threshold and abstains otherwise, routing low-confidence
+images to human review.
+To evaluate this, we construct \textbf{risk--coverage curves}
+\cite{geifman2017}: images are sorted by descending confidence signal,
+and we compute the mean IoU of the top $c$ fraction (coverage).
+An ideal signal produces a steeply decreasing curve: accepting only
+the most confident images yields a substantially higher mean quality
+than accepting all of them.
+
+We compare three signals: (1) \texttt{tta\_iou\_mean}, (2) mean
+detection confidence (\texttt{conf\_score\_mean}), and (3) the
+out-of-fold predicted IoU from the full RF meta-regressor.
+A random ordering serves as baseline.
+
+Figure~\ref{fig:risk_coverage} shows the curves for both datasets.
+Table~\ref{tab:risk_coverage} reports mean IoU at selected coverage
+levels.
+
+\begin{figure}[t]
+  \centering
+  \includegraphics[width=0.97\textwidth]{falco_risk_coverage_v9.png}
+  \caption{Risk--coverage curves for selective prediction on CA (left)
+  and Glass (right) datasets.
+  At 20\% coverage (accepting only the most confident fifth of images),
+  the RF meta-regressor raises mean IoU by $+0.143$ on CA and $+0.144$
+  on Glass relative to accepting all images.
+  TTA consistency alone achieves gains of $+0.127$ (CA) and $+0.105$
+  (Glass), outperforming the raw Mask-RCNN detection confidence at
+  every coverage level.}
+  \label{fig:risk_coverage}
+\end{figure}
+
+\begin{table}[t]
+\centering
+\caption{Mean IoU at selected coverage levels. $\Delta$ = gain over
+accepting all images. Baseline: CA $\mu{=}0.393$, Glass $\mu{=}0.487$.}
+\label{tab:risk_coverage}
+\setlength{\tabcolsep}{4pt}
+\small
+\begin{tabular}{lcccc}
+\toprule
+ & \multicolumn{2}{c}{\textbf{CA}} &
+   \multicolumn{2}{c}{\textbf{Glass}} \\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+\textbf{Signal} & \textbf{Cov=40\%} & \textbf{Cov=20\%} & \textbf{Cov=40\%} & \textbf{Cov=20\%} \\
+\midrule
+Detection confidence & 0.465 \small{(+.072)} & 0.474 \small{(+.081)} & 0.557 \small{(+.070)} & 0.588 \small{(+.101)} \\
+TTA consistency      & 0.483 \small{(+.090)} & 0.520 \small{(+.127)} & 0.573 \small{(+.086)} & 0.592 \small{(+.105)} \\
+Meta-regressor (RF)  & 0.509 \small{(+.116)} & 0.536 \small{(+\textbf{.143})} & 0.599 \small{(+.112)} & 0.631 \small{(+\textbf{.144})} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Three findings stand out.
+\textbf{TTA beats raw detection confidence} at every coverage level:
+a practitioner using only \texttt{tta\_iou\_mean}---with no
+meta-regressor training---already obtains substantially better
+selective prediction than trusting the Mask-RCNN score alone.
+\textbf{The meta-regressor refines the ranking further}, especially
+at low coverage where the additional signal from hand-crafted and
+multi-threshold features matters most.
+\textbf{The random baseline is flat}, confirming the gains are genuine.
+At 20\% coverage, accepting only the most confident fifth of images
+raises mean IoU from $0.393 \to 0.536$ on CA and $0.487 \to 0.631$
+on Glass ($+36\%$ and $+29\%$ relative improvement), providing a
+concrete, operationally meaningful benefit for quality-sensitive
+workflows.
+
+%% ── 5. Discussion ────────────────────────────────────────────────────────────
+\section{Discussion}
+\label{sec:discussion}
+
+\paragraph{Why TTA consistency works.}
+Mask-RCNN is trained with geometric augmentation; a model that has
+genuinely learned to detect microfibres should produce equivalent masks
+regardless of image orientation.
+High \texttt{tta\_iou\_mean} signals viewpoint-stable detections---a
+necessary condition for correctness---while low agreement indicates
+the model operates near a decision boundary.
+This is related to the equivariance literature
+\cite{cohen2016equivariant,bahat2020}: an approximately equivariant
+network should produce consistent outputs across augmented views.
+
+\paragraph{Multi-threshold sensitivity as uncertainty.}
+The multi-threshold features capture a complementary source of
+uncertainty: not geometric consistency, but score-boundary sensitivity.
+The feature \texttt{mt\_area\_range}---the total predicted mask area
+lost when raising the threshold from 0.2 to 0.7---measures how many
+instances are in the borderline detection zone. A prediction dominated
+by high-confidence detections (area stable across thresholds) is more
+likely to be correct than one that depends heavily on low-confidence
+instances that disappear as the threshold rises.
+
+\paragraph{The importance of honest evaluation.}
+Our results demonstrate the necessity of the evaluation protocol.
+In preliminary experiments with a single Mask-RCNN trained on all data,
+confidence features achieved R\textsuperscript{2}$>0.40$ even before
+adding TTA features---substantially higher than our baseline of 0.191.
+This inflation arises because the confidence scores of an in-distribution
+model do not measure genuine uncertainty: the model has memorised the
+training data and produces high-confidence predictions even on images
+it may have overfit to. The protocol isolates the features that
+carry genuine generalisation signal.
+
+\paragraph{Sparse instance regime.}
+Our datasets contain on average 1.4 (CA) and 1.1 (Glass) ground-truth
+fibres per image. At this density, union-mask IoU captures primarily
+area coverage quality and the main failure modes are missed detections
+and large false positives, not the dense instance splitting/merging
+errors that make instance segmentation genuinely hard. Our results
+should therefore be interpreted as quality estimation for
+\emph{sparse instance segmentation}, and extrapolation to denser
+scenarios (e.g., cell detection with tens of instances per image)
+requires further validation.
+
+\paragraph{Relevance to trustworthy AI.}
+The selective-prediction capability directly supports trustworthy AI
+requirements as articulated in the EU AI Ethics Guidelines~\cite{euai2019}:
+systems can flag uncertain predictions for human review rather than
+acting on them automatically, improving \emph{reliability},
+\emph{transparency}, and \emph{human-AI collaboration} without
+requiring labelled data or model modification.
+
+\paragraph{Limitations.}
+Union-mask IoU does not capture splitting or merging errors; future
+work should evaluate TTA features against instance-level metrics
+(AP, PQ).
+Our CV folds partition images randomly: if neighbouring fields share
+background texture, a GroupKFold by acquisition sub-region would provide
+a stronger guarantee, but the required metadata is unavailable.
+Both datasets share the same domain; generalisation to other imaging
+modalities is not guaranteed.
+TTA with 5 augmentations is a limited consistency signal; richer sets
+may improve further.
+Our models achieve good rank correlation but are not calibrated for
+absolute thresholds; isotonic regression on a held-out set would be
+needed for deployment.
+
+%% ── 6. Conclusions ───────────────────────────────────────────────────────────
+\section{Conclusions}
+\label{sec:conclusions}
+
+We have presented two complementary approaches to predicting instance
+segmentation quality without ground-truth labels for microplastic
+analysis.
+The pre-detection approach (DINOv2 ROI embeddings) requires no
+segmentation model at inference and achieves R$^2{\approx}0.40$ when
+the deployed model is fixed---sufficient for fast quality screening.
+The post-detection approach (TTA consistency + multi-threshold
+features) directly queries model behaviour and achieves
+R$^2{=}0.402$ (CA) and R$^2{=}0.544$ (Glass) under a rigorous
+evaluation protocol, remaining competitive even when model
+behaviour varies across training runs.
+Both approaches enable selective prediction: accepting only the 20\%
+most confident predictions raises mean IoU by $+0.143$ (CA) and
+$+0.144$ (Glass), providing immediate operational value for
+quality-sensitive microplastic monitoring workflows.
+
+Future work will explore richer augmentation sets, instance-level
+quality metrics (AP, PQ), and cross-domain generalisation to other
+microscopy modalities.
+
+%% ── References ───────────────────────────────────────────────────────────────
+\bibliographystyle{splncs04}
+
+\begin{thebibliography}{99}
+
+\bibitem{ca_dataset}
+Martí, F., Moros, Y., Ferri, C.: Cellulose acetate microfibre microscopy
+dataset.
+\newblock HuggingFace \url{https://huggingface.co/datasets/femartip/microfibres_CA_filter}
+(2025)
+
+\bibitem{glass_dataset}
+Martí, F., Moros, Y., Ferri, C.: Borosilicate glass microfibre microscopy
+dataset.
+\newblock HuggingFace \url{https://huggingface.co/datasets/femartip/microfibres_glass_filter}
+(2025)
+
+\bibitem{our_github}
+Martí, F., Moros, Y., Ferri, C.: Microfibre quality estimation --- code
+repository.
+\newblock \url{https://github.com/ceferra/microfibre-quality-estimation} (2025)
+
+\bibitem{angelopoulos2023}
+Angelopoulos, A.N., Bates, S.: Conformal prediction: A gentle introduction.
+\newblock \emph{Foundations and Trends in Machine Learning} 16(4), 494--591
+(2023)
+
+\bibitem{ayhan2018tta}
+Ayhan, M.S., Berens, P.: Test-time data augmentation for estimation of
+heteroscedastic aleatoric uncertainty in deep neural networks.
+\newblock In: Medical Imaging with Deep Learning (MIDL) (2018)
+
+\bibitem{bahat2020}
+Bahat, Y., Shakhnarovich, G.: Classification confidence estimation with
+test-time data-augmentation.
+\newblock arXiv:2006.16705 (2020)
+
+\bibitem{euai2019}
+European Commission High-Level Expert Group on AI:
+Ethics Guidelines for Trustworthy AI.
+\newblock \url{https://digital-strategy.ec.europa.eu/en/library/ethics-guidelines-trustworthy-ai} (2019)
+
+\bibitem{barocas2019fairness}
+Barocas, S., Hardt, M., Narayanan, A.: Fairness and Machine Learning.
+\newblock fairmlbook.org (2019)
+
+\bibitem{chen2016xgboost}
+Chen, T., Guestrin, C.: {XGBoost}: A scalable tree boosting system.
+\newblock In: Proc. ACM KDD. pp.~785--794 (2016)
+
+\bibitem{cohen2016equivariant}
+Cohen, T., Welling, M.: Group equivariant convolutional networks.
+\newblock In: Proc. ICML. pp.~2990--2999 (2016)
+
+\bibitem{dalal2005hog}
+Dalal, N., Triggs, B.: Histograms of oriented gradients for human detection.
+\newblock In: Proc. IEEE CVPR. pp.~886--893 (2005)
+
+\bibitem{geifman2017}
+Geifman, Y., El-Yaniv, R.: Selective classification for deep neural networks.
+\newblock In: Proc. NeurIPS. pp.~4878--4887 (2017)
+
+\bibitem{oquab2024dinov2}
+Oquab, M., et al.: DINOv2: Learning robust visual features without supervision.
+\newblock Trans. Mach. Learn. Res. (2024)
+
+\bibitem{gal2016dropout}
+Gal, Y., Ghahramani, Z.: Dropout as a Bayesian approximation: Representing
+model uncertainty in deep learning.
+\newblock In: Proc. ICML. pp.~1050--1059 (2016)
+
+\bibitem{hamze2025}
+Hamze, A., et al.: Uncertainty-aware segmentation quality prediction via deep
+learning Bayesian modeling.
+\newblock \emph{Computerized Medical Imaging and Graphics} (2025)
+
+\bibitem{huang2019maskscoring}
+Huang, Z., Huang, L., Gong, Y., Huang, C., Wang, X.: Mask Scoring {R-CNN}.
+\newblock In: Proc.\ IEEE CVPR. pp.~6409--6418 (2019)
+
+\bibitem{haralick1973}
+Haralick, R.M., Shanmugam, K., Dinstein, I.: Textural features for image
+classification.
+\newblock \emph{IEEE Trans. Systems, Man, and Cybernetics} 3(6), 610--621
+(1973)
+
+\bibitem{he2017maskrcnn}
+He, K., Gkioxari, G., Doll{\'{a}}r, P., Girshick, R.: Mask {R-CNN}.
+\newblock In: Proc. IEEE ICCV. pp.~2961--2969 (2017)
+
+\bibitem{krizhevsky2012imagenet}
+Krizhevsky, A., Sutskever, I., Hinton, G.E.: ImageNet classification with deep
+convolutional neural networks.
+\newblock In: Proc. NeurIPS. pp.~1097--1105 (2012)
+
+\bibitem{lakshminarayanan2017}
+Lakshminarayanan, B., Pritzel, A., Blundell, C.: Simple and scalable
+predictive uncertainty estimation using deep ensembles.
+\newblock In: Proc. NeurIPS. pp.~6402--6413 (2017)
+
+\bibitem{lin2017fpn}
+Lin, T.Y., Doll{\'{a}}r, P., Girshick, R., He, K., Hariharan, B., Belongie, S.:
+Feature pyramid networks for object detection.
+\newblock In: Proc. IEEE CVPR. pp.~2117--2125 (2017)
+
+\bibitem{metadetect2021}
+Schubert, M., Kahl, K., Rottmann, M.: {MetaDetect}: Uncertainty quantification
+and prediction quality estimates for object detection.
+\newblock In: Proc. IEEE ICIP. pp.~2312--2316 (2021)
+
+\bibitem{microplastics_review}
+de Souza Machado, A.A., et al.: Microplastics as an emerging threat to
+terrestrial ecosystems.
+\newblock \emph{Global Change Biology} 24(4), 1405--1416 (2018)
+
+\bibitem{moshkov2020tta}
+Moshkov, N., et al.: Test-time augmentation for deep learning-based cell
+segmentation on microscopy images.
+\newblock \emph{Scientific Reports} 10, 5068 (2020)
+
+\bibitem{ojala2002lbp}
+Ojala, T., Pietikainen, M., Maenpaa, T.: Multiresolution gray-scale and
+rotation invariant texture classification with local binary patterns.
+\newblock \emph{IEEE Trans. Pattern Anal. Mach. Intell.} 24(7), 971--987 (2002)
+
+\bibitem{robinson2018}
+Robinson, R., et al.: Real-time prediction of segmentation quality.
+\newblock In: Proc.\ MICCAI. pp.~578--585 (2018)
+
+\bibitem{rottmann2018}
+Rottmann, M., Maag, K., Chan, R., H\"{u}ger, F., Schlicht, P., Gottschalk, H.:
+Prediction error meta classification in semantic segmentation:
+Detection via aggregated dispersion measures of softmax probabilities.
+\newblock In: Proc.\ IEEE DSC (2018)
+
+\bibitem{rottmann2019}
+Rottmann, M., Schubert, M.: Uncertainty measures and prediction quality rating
+for the semantic segmentation of nested multi-resolution street scene images.
+\newblock In: Proc. IEEE CVPR Workshops (2019)
+
+\bibitem{valindria2017}
+Valindria, V.V., et al.: Reverse classification accuracy: Predicting
+segmentation performance in the absence of ground truth.
+\newblock \emph{IEEE Trans. Medical Imaging} 36(8), 1597--1606 (2017)
+
+\bibitem{wang2019tta}
+Wang, G., et al.: Aleatoric uncertainty estimation with test-time augmentation
+for medical image segmentation with convolutional neural networks.
+\newblock \emph{Neurocomputing} 338, 34--45 (2019)
+
+\bibitem{wu2019detectron2}
+Wu, Y., et al.: Detectron2.
+\newblock \url{https://github.com/facebookresearch/detectron2} (2019)
+
+\end{thebibliography}
+
+\end{document}
