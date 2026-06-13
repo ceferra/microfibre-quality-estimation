@@ -3,7 +3,7 @@
 Ablation: results for each pipeline stage, matching the timing table.
 Stages:
   1. conf+CNN        (conf_* 11-d + cnn_pca 32-d = 43-d)   — 1 MRCNN pass
-  2. conf+CNN+MT     (+ mt_*  11-d               = 54-d)   — 2 MRCNN passes
+  2. conf+CNN+MT     (+ mt_*  12-d               = 55-d)   — 2 MRCNN passes
   3. conf+CNN+TTA    (+ tta_*  6-d               = 49-d)   — 5 MRCNN passes
   4. Full            (conf+CNN+MT+TTA = 61-d)              — 6 MRCNN passes
 """
@@ -92,7 +92,7 @@ def run_dataset(base_path, ds_name):
 
     stages = [
         ("conf+CNN       (43-d,  1 pass)",   np.concatenate([X_conf, X_cnn], axis=1)),
-        ("conf+CNN+MT    (54-d,  2 passes)",  np.concatenate([X_conf, X_cnn, X_mt], axis=1)),
+        ("conf+CNN+MT    (55-d,  2 passes)",  np.concatenate([X_conf, X_cnn, X_mt], axis=1)),
         ("conf+CNN+TTA   (49-d,  5 passes)",  np.concatenate([X_conf, X_cnn, X_tta], axis=1)),
         ("Full (all)     (61-d,  6 passes)",  np.concatenate([X_conf, X_cnn, X_tta, X_mt], axis=1)),
     ]
